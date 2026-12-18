@@ -6,8 +6,7 @@ const mangayomiSources = [{
     "iconUrl": "https://cdn.jkanime.net/logo_jk.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.13",
-    "dateFormat": "",
+    "version": "0.1.14",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/es/jkanime.js"
 }];
@@ -20,34 +19,35 @@ class DefaultExtension extends MProvider {
     getHeaders(url) {
         throw new Error("getHeaders not implemented");
     }
-    async parseAnimeList(url) {
-        const res = await this.client.get(url);
-        const doc = new Document(res.body);
-        const code = doc.selectFirst("script:contains(var animes)").text;
-        const list = [];
+   async parseAnimeList(url) {
+    const res = await this.client.get(url);
 
-        for (const element of code.matchAll(/{.*?short_title.*?}/g)) {
-            const data = JSON.parse(element[0]);
-            const name = data.title;
-            const imageUrl = data.image;
-            const link = this.source.baseUrl + '/' + data.slug;
-            list.push({ name, imageUrl, link });
-        }
-        
-        const nextBtn = doc.selectFirst("a.nav-next");
-        const hasNextPage = nextBtn && nextBtn.text != '';
-        return { "list": list, "hasNextPage": hasNextPage };
+    const match = res.body.match(/var\s+animes\s*=\s*(\{[\s\S]*?\});/);
+
+    if (!match) {
+        throw new Error("No se encontraron los datos del directorio");
     }
+
+    const data = JSON.parse(match[1]);
+
+    const list = data.data.map(anime => ({
+        name: anime.title,
+        imageUrl: anime.image,
+        link: anime.url
+    }));
+
+    return {
+        list: list,
+        hasNextPage: data.current_page < data.last_page
+    };
+}
+
     statusFromString(status) {
-        return {
-            "En emision": 0,
-            "Finalizado": 1,
-            "Concluido": 1
-        }[status] ?? 5;
+        return ({ "En emision": 0, "En emisión": 0, "Finalizado": 1, "Concluido": 1, "En curso": 0 })[status.trim()] ?? 5;
     }
+
     async getPopular(page) {
-        const res = await this.client.get('https://jkanime.net/top/');
-        const doc = new Document(res.body);
+        const res = await this.client.get('https://jkanime.net/top/');        const doc = new Document(res.body);
         const list = [];
 
         for (const i of doc.select('div#conb')) {
@@ -60,63 +60,122 @@ class DefaultExtension extends MProvider {
 
         return { "list": list, "hasNextPage": false };
     }
-    async getLatestUpdates(page) {
-        return await this.parseAnimeList(`${this.source.baseUrl}/directorio/${page}/`);
-    }
+   
+async getLatestUpdates(page) {
+    return await this.parseAnimeList(`${this.source.baseUrl}/directorio/?p=${page}`);
+}
+
+
     async search(query, page, filters) {
-        query = query.trim().replaceAll(/\ +/g, "_");
+    const url = `${this.source.baseUrl}/buscar?q=${encodeURIComponent(query.trim())}`;
+    const res = await this.client.get(url);
+    const doc = new Document(res.body);
+    const list = [];
 
-        // Search sometimes failed because filters were empty. I experienced this mostly on android...
-        if (!filters || filters.length == 0) {
-            return this.parseAnimeList(`${this.source.baseUrl}/buscar/${query}/${page}/`);
-        } else if (query) {
-            var url = `${this.source.baseUrl}/buscar/${query}/${page}/`;
-            url += `?filtro=${filters[1].values[filters[1].state].value}`;
-            url += `&tipo=${filters[5].values[filters[5].state].value}`;
-            url += `&estado=${filters[6].values[filters[6].state].value}`;
-        } else {
-            var url = `${this.source.baseUrl}/directorio/${query}/${page}`;
-            url += `/${filters[1].values[filters[1].state].value}`;
-            url += `/${filters[2].values[filters[2].state].value}`;
-            url += `/${filters[3].values[filters[3].state].value}`;
-            url += `/${filters[4].values[filters[4].state].value}`;
-            url += `/${filters[5].values[filters[5].state].value}`;
-            url += `/${filters[6].values[filters[6].state].value}`;
-            url += `/${filters[7].values[filters[7].state].value}`;
-            url += `/${filters[8].values[filters[8].state].value}`;
-        }        
-        return await this.parseAnimeList(url);
+    for (const item of doc.select(".anime__item")) {
+        const title = item.selectFirst(".anime__item__text h5 a");
+        const image = item.selectFirst(".anime__item__pic");
+
+        if (!title) continue;
+
+        list.push({
+            name: title.text,
+            imageUrl: image ? image.attr("data-setbg") : "",
+            link: title.getHref
+        });
     }
-    async getDetail(url) {
-        let res = await this.client.get(url);
-        const doc = new Document(res.body);
-        const detail = {};
 
-        const id = res.body.match(/data-anime="(\d+)"/)[1];
-        const lastEpisodeUrl = `${this.source.baseUrl}/ajax/last_episode/${id}`;
+    return {
+        list: list,
+        hasNextPage: false
+    };
+}
 
-        const info = doc.selectFirst("div.anime__details__content");
-        const extInfo = doc.selectFirst('div.aninfo');
-        detail.name = info.selectFirst("h3").text;
-        detail.imageUrl = info.selectFirst("div.anime__details__pic").attr('data-setbg');
-        detail.description = info.selectFirst("p.sinopsis").text.trim();
-        detail.status = this.statusFromString(extInfo.selectFirst("span:contains(Estado) + span").text);
-        detail.genre = extInfo.select("li:contains(Genero) a").map(e => e.text);
-        detail.author = extInfo.select("li:contains(Studios) a").map(e => e.text).join(', ');
+async getDetail(url) {
+    let res = await this.client.get(url);
+    const doc = new Document(res.body);
+    const detail = {};
 
-        // get episodes
-        detail.episodes = [];
-        res = await this.client.get(lastEpisodeUrl, {'User-Agent': 'Mangayomi'});
-        const end = parseInt(JSON.parse(res.body)[0].number);
-        for (let i = 1; i <= end; i++) {
+    const idMatch = res.body.match(/data-anime="(\d+)"/);
+    const tokenMatch = res.body.match(/name="csrf-token"\s+content="([^"]+)"/i);
+
+    if (!idMatch || !tokenMatch) {
+        throw new Error("No se encontró el ID o token CSRF");
+    }
+
+    const id = idMatch[1];
+    const token = tokenMatch[1];
+
+    const setCookie = res.headers["set-cookie"];
+    const cookieLines = Array.isArray(setCookie)
+    ? setCookie
+    : String(setCookie || "").split(/\n(?=set-cookie:)/i);
+
+    const cookie = cookieLines
+    .map(v => String(v).replace(/^set-cookie:\s*/i, "").split(";")[0])
+    .filter(v => v.includes("="))
+    .join("; ");
+
+    const info = doc.selectFirst("div.anime__details__content");
+    const extInfo = doc.selectFirst("div.aninfo");
+
+    detail.name = info.selectFirst("h3").text;
+    detail.imageUrl = info.selectFirst("div.anime__details__pic").attr("data-setbg");
+    detail.description = info.selectFirst("p.sinopsis").text.trim();
+    detail.status = this.statusFromString(extInfo.selectFirst("span:contains(Estado) + span").text);
+    detail.genre = extInfo.select("li:contains(Genero) a").map(e => e.text);
+    detail.author = extInfo.select("li:contains(Studios) a").map(e => e.text).join(", ");
+
+    const headers = {
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json",
+        "Referer": url,
+        "Cookie": cookie
+    };
+
+    const endpoint = `${this.source.baseUrl}/ajax/episodes/${id}/`;
+
+    const firstPage = await this.client.post(
+        endpoint + "1",
+        headers,
+        { "_token": token }
+    );
+
+    const episodesData = JSON.parse(firstPage.body);
+
+    detail.episodes = [];
+
+    const addEpisodes = data => {
+        for (const ep of data) {
             detail.episodes.push({
-                name: 'Episodio ' + i,
-                url: url + '/' + i
+                name: ep.title || `Episodio ${ep.number}`,
+                url: `${url.replace(/\/+$/, "")}/${ep.number}/`
             });
         }
-        detail.episodes.reverse();
-        return detail;
+    };
+
+    addEpisodes(episodesData.data);
+
+    for (let page = 2; page <= episodesData.last_page; page++) {
+        const response = await this.client.post(
+            endpoint + page,
+            headers,
+            { "_token": token }
+        );
+
+        const data = JSON.parse(response.body);
+        addEpisodes(data.data);
     }
+
+    detail.episodes.sort((a, b) => {
+        return parseInt(b.name.match(/\d+/)?.[0] || 0) -
+               parseInt(a.name.match(/\d+/)?.[0] || 0);
+    });
+
+    return detail;
+}
+
     async extractRedirect(redirect, referer, lang, type, host) {
         const res = await this.client.get(this.source.baseUrl + redirect, {'Referer': referer});
         const m3u = res.body.match(/http.*?.m3u8/)[0];
