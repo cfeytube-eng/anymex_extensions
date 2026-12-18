@@ -6,7 +6,7 @@ const mangayomiSources = [{
     "iconUrl": "https://cdn.jkanime.net/logo_jk.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.14",
+    "version": "0.1.16",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/es/jkanime.js"
 }];
@@ -774,7 +774,7 @@ extractAny.methods = {
     'sendvid': sendVidExtractor,
     'speedfiles': speedfilesExtractor,
     'streamtape': streamTapeExtractor,
-    'streamwish': vidHideExtractor,
+    'streamwish': streamWishExtractor,
     'vidguard': vidGuardExtractor,
     'vidhide': vidHideExtractor,
     'vidoza': vidozaExtractor,
