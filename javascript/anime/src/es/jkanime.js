@@ -177,9 +177,14 @@ async getDetail(url) {
 }
 
     async extractRedirect(redirect, referer, lang, type, host) {
-        const res = await this.client.get(this.source.baseUrl + redirect, {'Referer': referer});
-        const m3u = res.body.match(/http.*?.m3u8/)[0];
-        return [{ url: m3u, originalUrl: m3u, headers: {'Referer': referer}, quality: `${lang} ${type} ${host}` }];
+        try {
+            const res = await this.client.get(new URL(redirect, this.source.baseUrl).href, {"Referer": referer});
+            const m3u = res.body.match(/https?:[^"\x27\s]+?\.m3u8[^"\x27\s]*/i)?.[0];
+            if (!m3u) return [];
+            return [{ url: m3u, originalUrl: m3u, headers: {"Referer": referer}, quality: `${lang} ${type} ${host}` }];
+        } catch (e) {
+            return [];
+        }
     };
     // For anime episode video list
     async getVideoList(url) {
@@ -194,10 +199,9 @@ async getDetail(url) {
         for (const m of code.matchAll(/video\s*\[\d+\].*?src="(.*?)"/g)) {
             promises.push(this.extractRedirect(m[1], url, 'Español', 'Sub', 'Desu'));
         }
-        promises = [Promise.any(promises)];
 
         // extract remote video links
-        for (const server of code.matchAll(/{"remote"\s*:\s*"(.*?)".*?"server"\s*:\s*"(.*?)"/g)) {
+        for (const server of code.matchAll(/"remote"\s*:\s*"(.*?)".*?"server"\s*:\s*"(.*?)"/g)) {
             const link = Uint8Array.fromBase64(server[1]).decode('utf-8');
             const host = server[2];
             promises.push(extractAny(link, host.toLowerCase(), 'Español', 'Sub', host));
