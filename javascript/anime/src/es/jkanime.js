@@ -6,7 +6,7 @@ const mangayomiSources = [{
     "iconUrl": "https://cdn.jkanime.net/logo_jk.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.16",
+    "version": "0.1.17",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/es/jkanime.js"
 }];
@@ -204,7 +204,7 @@ async getDetail(url) {
         for (const server of code.matchAll(/"remote"\s*:\s*"(.*?)".*?"server"\s*:\s*"(.*?)"/g)) {
             const link = Uint8Array.fromBase64(server[1]).decode('utf-8');
             const host = server[2];
-            promises.push(extractAny(link, host.toLowerCase(), 'Español', 'Sub', host));
+            promises.push(extractAny(link, host.toLowerCase(), 'Español', 'Sub', host, host.toLowerCase() === 'voe' ? { Referer: url } : null));
         }
         for (const p of (await Promise.allSettled(promises))) {
             if (p.status == 'fulfilled') {
@@ -702,13 +702,118 @@ streamWishExtractor = async (url) => {
     });
 }
 
+
 _voeExtractor = voeExtractor;
-voeExtractor = async (url) => {
+
+function decodeJKVoe(data) {
+    const fromBase64 = s => Array.from(
+        Uint8Array.fromBase64(s),
+        b => String.fromCharCode(b)
+    ).join('');
+
+    let s = data.replace(/[A-Za-z]/g, c => {
+        const n = c <= 'Z' ? 65 : 97;
+        return String.fromCharCode(
+            n + (c.charCodeAt(0) - n + 13) % 26
+        );
+    });
+
+    s = s.replace(/@\$|\^\^|~@|%\?|\*~|!!|#&|_/g, '');
+    s = fromBase64(s);
+
+    s = [...s].map(c =>
+        String.fromCharCode(c.charCodeAt(0) - 3)
+    ).reverse().join('');
+
+    return JSON.parse(fromBase64(s));
+}
+
+voeExtractor = async (url, headers = null) => {
+    try {
+        const requestHeaders = {
+            ...(headers || {}),
+            Referer: headers?.Referer || 'https://jkanime.net/'
+        };
+
+        const client = new Client();
+        let pageUrl = url;
+        let res = await client.get(pageUrl, requestHeaders);
+
+        const redirect = res.body.match(
+            /window\.location\.href\s*=\s*['"]([^'"]+)/
+        );
+
+        if (redirect) {
+            pageUrl = absUrl(redirect[1], pageUrl);
+            res = await client.get(pageUrl, requestHeaders);
+        }
+
+        let data;
+
+        for (const block of res.body.matchAll(
+            /<script\b[^>]*type\s*=\s*['"]application\/json['"][^>]*>([\s\S]*?)<\/script>/gi
+        )) {
+            try {
+                data = decodeJKVoe(JSON.parse(block[1])[0]);
+                if (data.source || data.direct_access_url) break;
+                data = null;
+            } catch {}
+        }
+
+        if (!data) throw Error('VOE JSON not found');
+
+        const mediaHeaders = {
+            ...requestHeaders,
+            Referer: pageUrl,
+            Accept: '*/*'
+        };
+
+        const origin = pageUrl.match(/^https?:\/\/[^/]+/i)?.[0];
+
+        if (origin) mediaHeaders.Origin = origin;
+
+        const subs = (Array.isArray(data.captions) ? data.captions : [])
+            .filter(s => s.file)
+            .map(s => ({
+                file: absUrl(s.file, pageUrl),
+                label: s.label || 'Subtitle'
+            }));
+
+        if (data.source) {
+            try {
+                const videos = await m3u8Extractor(
+                    absUrl(data.source, pageUrl),
+                    mediaHeaders
+                );
+
+                if (videos.length) {
+                    return videos.map(v => ({
+                        ...v,
+                        subtitles: [...(v.subtitles || []), ...subs]
+                    }));
+                }
+            } catch {}
+        }
+
+        if (data.direct_access_url) {
+            const direct = absUrl(data.direct_access_url, pageUrl);
+
+            return [{
+                url: direct,
+                originalUrl: direct,
+                quality: 'MP4',
+                headers: mediaHeaders,
+                subtitles: subs,
+                audios: null
+            }];
+        }
+    } catch {}
+
     return (await _voeExtractor(url, '')).map(v => {
-        v.quality = v.quality.replace(/Voe: (\d+p?)/i, '$1');
+        v.quality = (v.quality || '').replace(/Voe: (\d+p?)/i, '$1');
         return v;
     });
-}
+};
 
 _mp4UploadExtractor = mp4UploadExtractor;
 mp4UploadExtractor = async (url) => {
