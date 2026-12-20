@@ -6,7 +6,7 @@ const mangayomiSources = [{
     "iconUrl": "https://cdn.jkanime.net/logo_jk.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.17",
+    "version": "0.1.18",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/es/jkanime.js"
 }];
@@ -149,7 +149,7 @@ async getDetail(url) {
     const addEpisodes = data => {
         for (const ep of data) {
             detail.episodes.push({
-                name: ep.title || `Episodio ${ep.number}`,
+                name: `Episodio ${ep.number}`,
                 url: `${url.replace(/\/+$/, "")}/${ep.number}/`
             });
         }
@@ -168,10 +168,11 @@ async getDetail(url) {
         addEpisodes(data.data);
     }
 
-    detail.episodes.sort((a, b) => {
-        return parseInt(b.name.match(/\d+/)?.[0] || 0) -
-               parseInt(a.name.match(/\d+/)?.[0] || 0);
-    });
+
+detail.episodes.sort((a, b) =>
+    Number(b.name.replace("Episodio ", "")) -
+    Number(a.name.replace("Episodio ", ""))
+);
 
     return detail;
 }
@@ -779,18 +780,30 @@ voeExtractor = async (url, headers = null) => {
                 label: s.label || 'Subtitle'
             }));
 
+
+        const results = [];
+
         if (data.source) {
             try {
-                const videos = await m3u8Extractor(
-                    absUrl(data.source, pageUrl),
-                    mediaHeaders
-                );
+                const hlsUrl = absUrl(data.source, pageUrl);
+                const videos = await m3u8Extractor(hlsUrl, mediaHeaders);
 
                 if (videos.length) {
-                    return videos.map(v => ({
+                    results.push(...videos.map(v => ({
                         ...v,
+                        quality: v.quality || 'HLS Auto',
                         subtitles: [...(v.subtitles || []), ...subs]
-                    }));
+                    })));
+
+                    if (!results.some(v => v.url === hlsUrl)) {
+                        results.push({
+                            url: hlsUrl,
+                            originalUrl: hlsUrl,
+                            quality: 'HLS Auto',
+                            headers: mediaHeaders,
+                            subtitles: subs
+                        });
+                    }
                 }
             } catch {}
         }
@@ -798,15 +811,21 @@ voeExtractor = async (url, headers = null) => {
         if (data.direct_access_url) {
             const direct = absUrl(data.direct_access_url, pageUrl);
 
-            return [{
+            results.push({
                 url: direct,
                 originalUrl: direct,
                 quality: 'MP4',
-                headers: mediaHeaders,
+                headers: {
+                    ...requestHeaders,
+                    Referer: pageUrl
+                },
                 subtitles: subs,
                 audios: null
-            }];
+            });
         }
+
+        if (results.length) return results;
+
     } catch {}
 
     return (await _voeExtractor(url, '')).map(v => {
@@ -924,7 +943,7 @@ async function m3u8Extractor(url, headers = null) {
     const res = await new Client().get(url, headers);
     const text = res.body;
 
-    if (res.statusCode != 200) {
+    if (res.statusCode != 200 || !/^\s*#EXTM3U(?:\s|$)/.test(text)) {
         return [];
     }
 
@@ -1189,12 +1208,50 @@ function encodeUTF8(string) {
 //  Url
 //--------------------------------------------------------------------------------------------------
 
+
 function absUrl(url, base) {
-    if (url.search(/^\w+:\/\//) == 0) {
-        return url;
-    } else if (url.startsWith('/')) {
-        return base.slice(0, base.lastIndexOf('/')) + url;
-    } else {
-        return base.slice(0, base.lastIndexOf('/') + 1) + url;
+    url = String(url).trim();
+    base = String(base);
+
+    if (!url) return base.split('#')[0];
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+
+    try {
+        if (typeof URL === 'function') {
+            return new URL(url, base).href;
+        }
+    } catch {}
+
+    const match = base.match(
+        /^([a-z][a-z0-9+.-]*:)(\/\/[^/?#]+)([^?#]*)/i
+    );
+
+    if (!match) return url;
+    if (url.startsWith('//')) return match[1] + url;
+    if (url.startsWith('#')) return base.split('#')[0] + url;
+    if (url.startsWith('?')) return base.split(/[?#]/)[0] + url;
+
+    const pieces = url.match(/^([^?#]*)([\s\S]*)$/);
+    const basePath = match[3] || '/';
+
+    let path = pieces[1].startsWith('/')
+        ? pieces[1]
+        : basePath.slice(0, basePath.lastIndexOf('/') + 1) + pieces[1];
+
+    if (/(?:\/\.{1,2})$/.test(path)) path += '/';
+
+    const normalized = [];
+
+    for (const part of path.split('/')) {
+        if (part === '.') continue;
+
+        if (part === '..') {
+            if (normalized.length > 1) normalized.pop();
+        } else {
+            normalized.push(part);
+        }
     }
+
+    return match[1] + match[2] +
+        (normalized.join('/') || '/') + pieces[2];
 }
