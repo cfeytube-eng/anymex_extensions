@@ -6,7 +6,7 @@ const mangayomiSources = [{
     "iconUrl": "https://cdn.jkanime.net/logo_jk.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.18",
+    "version": "0.1.19",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/es/jkanime.js"
 }];
@@ -988,11 +988,11 @@ async function m3u8Extractor(url, headers = null) {
         }
 
         // add stream to list
-        const subs = stream.subtitles?.map((s) => {
-            return { file: s.uri, label: s.name };
+        const subs = stream.subtitles?.filter(s => s.uri).map((s) => {
+            return { file: absUrl(s.uri, url), label: s.name };
         });
-        const auds = stream.audio?.map((a) => {
-            return { file: a.uri, label: a.name };
+        const auds = stream.audio?.filter(a => a.uri).map((a) => {
+            return { file: absUrl(a.uri, url), label: a.name };
         });
         streams.push({
             url: stream.url,
